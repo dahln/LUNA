@@ -38,11 +38,9 @@ public sealed class GooseProcessRunner(IConfiguration configuration, ILogger<Goo
                 _currentModel = request.ModelOverride;
                 return $"Model override set to `{_currentProvider}/{_currentModel}` for subsequent runs.";
             case GooseCommandType.Cancel:
-                return Cancel(request.SessionName ?? sessionKey)
-                    ? $"Cancelled active run `{request.SessionName ?? sessionKey}`."
-                    : "No active Goose run was found for that session.";
+                return CancelRun(request.SessionName, sessionKey);
             case GooseCommandType.Status:
-                return await GetSystemStatusAsync(cancellationToken);
+                return await GetSystemStatusAsync(sessionKey, cancellationToken);
             case GooseCommandType.ModelStatus:
                 return await GetModelStatusAsync(sessionKey, cancellationToken);
             case GooseCommandType.ModelSearch:
@@ -185,11 +183,11 @@ public sealed class GooseProcessRunner(IConfiguration configuration, ILogger<Goo
         return $"Provider: `{provider}`\nModel: `{model}`\n\nLocal models:\n{models}";
     }
 
-    private async Task<string> GetSystemStatusAsync(CancellationToken cancellationToken)
+    private async Task<string> GetSystemStatusAsync(string sessionKey, CancellationToken cancellationToken)
     {
         var temperature = ReadTemperature();
         var load = await ReadFileOrDefaultAsync("/proc/loadavg", "unavailable", cancellationToken);
-        var version = await RunGooseAsync("status", ["--version"], false, null, cancellationToken);
+        var version = await RunGooseAsync(sessionKey, ["--version"], false, null, cancellationToken);
         return $"Goose: {version}\nCPU temperature: {temperature}\nLoad average: {load.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "unavailable"}\nActive Goose runs: {_activeProcesses.Count}";
     }
 
@@ -316,8 +314,6 @@ public sealed class GooseProcessRunner(IConfiguration configuration, ILogger<Goo
             }
         }
 
-        if (onProgressUpdate is not null && output.Length > 0)
-            await onProgressUpdate(output.ToString());
         return output.ToString();
     }
 
@@ -374,12 +370,24 @@ public sealed class GooseProcessRunner(IConfiguration configuration, ILogger<Goo
             ? value.GetString()
             : null;
 
-    private bool Cancel(string sessionKey)
+    private string CancelRun(string? requestedSessionKey, string currentSessionKey)
     {
-        if (!_activeProcesses.TryGetValue(sessionKey, out var process))
-            return false;
+        var targetSessionKey = requestedSessionKey ?? currentSessionKey;
+        if (!_activeProcesses.TryGetValue(targetSessionKey, out var process) &&
+            requestedSessionKey is null &&
+            _activeProcesses.Count == 1)
+        {
+            var activeRun = _activeProcesses.First();
+            targetSessionKey = activeRun.Key;
+            process = activeRun.Value;
+        }
+
+        if (process is null)
+            return _activeProcesses.IsEmpty
+                ? "No active Goose run was found."
+                : "Specify a session key to cancel one of the active Goose runs.";
         TryKill(process);
-        return true;
+        return $"Cancelled active run `{targetSessionKey}`.";
     }
 
     private static void TryKill(Process process)

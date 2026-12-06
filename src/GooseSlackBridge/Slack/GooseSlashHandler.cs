@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using GooseSlackBridge.Execution;
 using GooseSlackBridge.Models;
 using GooseSlackBridge.Parsing;
@@ -17,6 +18,7 @@ public sealed class GooseSlashHandler(
     ILogger<GooseSlashHandler> logger) : ISlashCommandHandler, IEventHandler<MessageEvent>
 {
     private const int MessageLimit = 3800;
+    private readonly ConcurrentDictionary<string, string> _threadSessionNames = new(StringComparer.Ordinal);
 
     public Task<SlashCommandResponse> Handle(SlashCommand command)
     {
@@ -53,7 +55,11 @@ public sealed class GooseSlashHandler(
         var sessionKey = GetSessionKey(slackEvent.Channel, slackEvent.ThreadTs);
         var request = GooseCommandParser.Parse(slackEvent.Text);
         if (request.Command == GooseCommandType.RunPrompt)
-            request = request with { Resume = true, SessionName = sessionKey };
+            request = request with
+            {
+                Resume = true,
+                SessionName = _threadSessionNames.GetValueOrDefault(sessionKey, sessionKey)
+            };
 
         await StartThreadReplyAsync(slackEvent.Channel, slackEvent.ThreadTs, sessionKey, request);
     }
@@ -68,6 +74,8 @@ public sealed class GooseSlashHandler(
                 Text = "Goose is starting..."
             });
             var sessionKey = GetSessionKey(channel, root.Ts);
+            if (!request.NoSession)
+                _threadSessionNames[sessionKey] = request.SessionName ?? sessionKey;
             await ExecuteAndUpdateAsync(channel, root.Ts, root.Ts, sessionKey, request);
         }
         catch (Exception exception)
@@ -103,10 +111,21 @@ public sealed class GooseSlashHandler(
     {
         try
         {
+            var lastProgressUpdate = DateTimeOffset.MinValue;
             var result = await runner.ExecuteAsync(
                 request,
                 sessionKey,
-                progress => UpdateMessageAsync(channel, responseTs, progress));
+                async progress =>
+                {
+                    await UpdateMessageAsync(channel, responseTs, progress);
+                    lastProgressUpdate = DateTimeOffset.UtcNow;
+                });
+            if (lastProgressUpdate != DateTimeOffset.MinValue)
+            {
+                var elapsed = DateTimeOffset.UtcNow - lastProgressUpdate;
+                if (elapsed < TimeSpan.FromMilliseconds(1500))
+                    await Task.Delay(TimeSpan.FromMilliseconds(1500) - elapsed);
+            }
             var chunks = SplitMessage(string.IsNullOrWhiteSpace(result) ? "Goose completed without text output." : result);
             await UpdateMessageAsync(channel, responseTs, chunks[0]);
             foreach (var chunk in chunks.Skip(1))

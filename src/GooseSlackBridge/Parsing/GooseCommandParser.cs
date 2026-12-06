@@ -108,6 +108,10 @@ public static class GooseCommandParser
                     optionsEnded = true;
                     break;
                 case "-r":
+                    request = request with { Resume = true };
+                    if (index + 1 < tokens.Count && !tokens[index].StartsWith("-", StringComparison.Ordinal))
+                        request = request with { SessionName = tokens[index++] };
+                    break;
                 case "--resume":
                     request = request with { Resume = true };
                     break;
@@ -172,6 +176,8 @@ public static class GooseCommandParser
         {
             if (escaping)
             {
+                if (quote != '\0' && character != quote && character != '\\')
+                    token.Append('\\');
                 token.Append(character);
                 escaping = false;
                 tokenStarted = true;
@@ -194,7 +200,8 @@ public static class GooseCommandParser
                 continue;
             }
 
-            if (character is '"' or '\'')
+            if (character == '"' ||
+                (character == '\'' && (!tokenStarted || (token.Length > 0 && token[^1] == '='))))
             {
                 quote = character;
                 tokenStarted = true;
