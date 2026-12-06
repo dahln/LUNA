@@ -1,7 +1,11 @@
 # .NET build artifacts
 *.csproj
+!src/GooseSlackBridge/GooseSlackBridge.csproj
+!tests/GooseSlackBridge.Tests/GooseSlackBridge.Tests.csproj
 bin/
 obj/
+publish/
+*.tar.gz
 *.dll
 *.exe
 *.pdb
